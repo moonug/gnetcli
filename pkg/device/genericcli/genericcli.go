@@ -69,6 +69,8 @@ type GenericCLI struct {
 	echoExprFormat   func(cmd.Cmd) expr.Expr
 	credsInterceptor func(credentials.Credentials) credentials.Credentials
 	writeNewline     []byte
+	noEcho           bool
+	readTimeout      time.Duration
 	forceManualAuth  bool
 	sftpEnabled      bool
 	defaultAnswers   []cmd.Answer
@@ -206,9 +208,24 @@ func WithWriteNewLine(newline []byte) GenericCLIOption {
 	}
 }
 
-func WithConnectTimeout(connectTimeout time.Duration) GenericCLIOption {
+// WithNoEcho configures devices that do not echo commands sent over SSH.
+func WithNoEcho() GenericCLIOption {
 	return func(h *GenericCLI) {
-		h.connectTimeout = connectTimeout
+		h.noEcho = true
+	}
+}
+
+// WithReadTimeout sets the connector read timeout for slow command output.
+func WithReadTimeout(timeout time.Duration) GenericCLIOption {
+	return func(h *GenericCLI) {
+		h.readTimeout = timeout
+	}
+}
+
+// WithConnectTimeout sets the timeout for the lazy CLI connect/login step.
+func WithConnectTimeout(timeout time.Duration) GenericCLIOption {
+	return func(h *GenericCLI) {
+		h.connectTimeout = timeout
 	}
 }
 
@@ -226,6 +243,8 @@ func MakeGenericCLI(prompt, error expr.Expr, opts ...GenericCLIOption) GenericCL
 		echoExprFormat:   nil,
 		credsInterceptor: nil,
 		writeNewline:     defaultWriteNewLine,
+		noEcho:           false,
+		readTimeout:      0,
 		forceManualAuth:  false,
 		sftpEnabled:      false,
 		defaultAnswers:   nil,
@@ -295,6 +314,9 @@ func (m *GenericDevice) Connect(ctx context.Context) (err error) {
 			v.SetTerminalEcho(m.cli.terminalParams.echo)
 		}
 	}
+	if m.cli.readTimeout > 0 {
+		m.connector.SetReadTimeout(m.cli.readTimeout)
+	}
 
 	err = m.connector.Init(ctx)
 	m.cliConnected = false
@@ -347,10 +369,7 @@ func (m *GenericDevice) connectCLI(ctx context.Context) (err error) {
 				if !seenOk {
 					return device.ThrowQuestionException(question)
 				}
-				_, err = m.connector.ReadTo(ctx, m.cli.prompt)
-				if err != nil {
-					return err
-				}
+				continue
 			case cbExprName:
 				var ans []byte
 				for _, v := range m.cli.loginCB {
@@ -584,7 +603,11 @@ func GenericExecute(ctx context.Context, command cmd.Cmd, connector streamer.Con
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if readTimeout := command.GetReadTimeout(); readTimeout > 0 {
+	readTimeout := command.GetReadTimeout()
+	if cli.readTimeout > 0 && readTimeout == cmd.DefaultReadTimeout {
+		readTimeout = cli.readTimeout
+	}
+	if readTimeout > 0 {
 		prevTimeout := connector.SetReadTimeout(readTimeout)
 		defer connector.SetReadTimeout(prevTimeout)
 	}
@@ -618,13 +641,15 @@ func GenericExecute(ctx context.Context, command cmd.Cmd, connector streamer.Con
 
 	exprsAdd, exprsAddMap := command.GetExprCallback()
 	checkExprs := []expr.NamedExpr{
-		{Name: echoExprName, Exprs: []expr.Expr{expCmdEcho}},
 		{Name: promptExprName, Exprs: []expr.Expr{cli.prompt}},
 		{Name: pagerExprName, Exprs: []expr.Expr{cli.pager}},
 		{Name: questionExprName, Exprs: questions},
 	}
 	if connector.HasFeature(streamer.LoginInsteadEOF) && (cli.login != nil || cli.loginEOF != nil) {
 		checkExprs = append(checkExprs, expr.NamedExpr{Name: loginExprName, Exprs: []expr.Expr{cli.login, cli.loginEOF}})
+	}
+	if !cli.noEcho {
+		checkExprs = append([]expr.NamedExpr{{Name: echoExprName, Exprs: []expr.Expr{expCmdEcho}}}, checkExprs...)
 	}
 	exprs := expr.NewSimpleExprListNamedOrdered(checkExprs)
 	callbackPatternStart := 0
@@ -636,7 +661,7 @@ func GenericExecute(ctx context.Context, command cmd.Cmd, connector streamer.Con
 	}
 
 	cbLimit := 100
-	seenEcho := false
+	seenEcho := cli.noEcho
 	var lastQuestion []byte // GOP3
 	var lastPromptBeforeEchoError error
 	repeatedQuestionCount := 0

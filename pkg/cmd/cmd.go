@@ -15,6 +15,7 @@ import (
 
 const (
 	defaultReadTimeout  = 10 * time.Second
+	DefaultReadTimeout  = defaultReadTimeout
 	maxRepeatedQuestion = 2
 )
 
@@ -182,7 +183,7 @@ type CmdOption func(*CmdImpl)
 func NewCmd(command string, opts ...CmdOption) Cmd {
 	cmd := CmdImpl{
 		command:         []byte(command),
-		readTimeout:     defaultReadTimeout,
+		readTimeout:     DefaultReadTimeout,
 		cmdTimeout:      0,
 		forward:         false,
 		questionAnswers: []Answer{},

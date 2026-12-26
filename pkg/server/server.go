@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/netip"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -195,6 +197,9 @@ type StreamerConfig struct {
 }
 
 func (m *Server) createStreamer(cfg StreamerConfig, add func(op gtrace.Operation, data []byte)) (streamer.Connector, error) {
+	if cfg.params.GetDevice() == "dlink" {
+		return m.createStreamerTelnet(cfg, add)
+	}
 	switch cfg.params.streamerType {
 	case pb.StreamerType_StreamerType_telnet:
 		return m.createStreamerTelnet(cfg, add)
@@ -210,7 +215,40 @@ func (m *Server) createStreamerTelnet(cfg StreamerConfig, add func(op gtrace.Ope
 	if add != nil {
 		telnetOpts = append(telnetOpts, telnet.WithTrace(add))
 	}
-	if cfg.port > 0 {
+	port := cfg.port
+	if port <= 0 {
+		port = 23
+	}
+	if cfg.params.proxyJump != "" {
+		jumpHostParams, err := m.getHostParams(cfg.params.proxyJump, nil)
+		if err != nil {
+			return nil, fmt.Errorf("unable to get host params for ssh tunnel to %s:%w", cfg.params.proxyJump, err)
+		}
+		jumpHostParams.host, jumpHostParams.port = m.makeConnectArg(cfg.params.proxyJump, jumpHostParams)
+
+		opts := []ssh.SSHTunnelOption{ssh.SSHTunnelWithLogger(cfg.logger)}
+		if len(jumpHostParams.controlPath) > 0 {
+			opts = append(opts, ssh.SSHTunnelWithControlFIle(jumpHostParams.controlPath))
+		}
+		if jumpHostParams.port > 0 {
+			opts = append(opts, ssh.SSHTunnelWithPort(jumpHostParams.port))
+		}
+
+		tunnel := ssh.NewSSHTunnel(jumpHostParams.host, jumpHostParams.GetCredentials(), opts...)
+
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+
+		err = tunnel.CreateConnect(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("unable to open ssh tunnel to %s:%w", cfg.params.proxyJump, err)
+		}
+		forwarded, err := tunnel.StartForward(net.JoinHostPort(cfg.connHost, strconv.Itoa(port)))
+		if err != nil {
+			return nil, fmt.Errorf("unable to forward telnet connection: %w", err)
+		}
+		telnetOpts = append(telnetOpts, telnet.WithConn(forwarded), telnet.WithCloseHook(tunnel.Close))
+	} else if cfg.port > 0 {
 		telnetOpts = append(telnetOpts, telnet.WithPort(cfg.port))
 	}
 	return telnet.NewStreamer(cfg.connHost, cfg.creds, telnetOpts...), nil

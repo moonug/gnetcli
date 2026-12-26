@@ -21,7 +21,6 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 
 	"github.com/annetutil/gnetcli/pkg/credentials"
-
 	"github.com/annetutil/gnetcli/pkg/streamer"
 )
 
@@ -405,4 +404,37 @@ func TestSSHAuthAttemptObserver(t *testing.T) {
 			observer.check(t, err, tc.want...)
 		})
 	}
+}
+
+func TestWithKeyExchanges(t *testing.T) {
+	connector := NewStreamer(
+		"localhost",
+		credentials.NewSimpleCredentials(credentials.WithUsername("test")),
+		WithKeyExchanges("diffie-hellman-group1-sha1"),
+	)
+
+	config, err := connector.GetConfig(context.Background())
+
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"diffie-hellman-group1-sha1"}, config.KeyExchanges)
+}
+
+func TestWithTerminalEcho(t *testing.T) {
+	connector := NewStreamer(
+		"localhost",
+		credentials.NewSimpleCredentials(credentials.WithUsername("test")),
+		WithTerminalEcho(),
+	)
+
+	assert.True(t, connector.terminalEcho)
+}
+
+func TestWithTerminalType(t *testing.T) {
+	connector := NewStreamer(
+		"localhost",
+		credentials.NewSimpleCredentials(credentials.WithUsername("test")),
+		WithTerminalType("xterm-256color"),
+	)
+
+	assert.Equal(t, "xterm-256color", connector.terminalType)
 }

@@ -5,6 +5,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"go.uber.org/zap"
 	"gopkg.in/yaml.v3"
@@ -32,7 +33,8 @@ import (
 )
 
 const (
-	FeatureAutocmds        = "autocmds"
+	FeatureAutocmds        = "autocmd"
+	FeatureNoEcho          = "no_echo"
 	FeatureSpacesAfterEcho = "spaces_after_echo"
 	FeatureExtraCrEcho     = "extra_cr_echo"
 	FeatureANSIEscSeqEcho  = "ansi_esc_seq_echo"
@@ -42,9 +44,17 @@ const (
 type DevConf struct {
 	Name               string        `yaml:"name"`
 	PromptExpression   string        `yaml:"prompt_expression"`
+	LoginExpression    string        `yaml:"login_expression"`
+	PasswordExpression string        `yaml:"password_expression"`
+	PasswordError      string        `yaml:"password_error_expression"`
 	ErrorExpression    string        `yaml:"error_expression"`
 	PagerExpression    string        `yaml:"pager_expression"`
 	QuestionExpression string        `yaml:"question_expression"`
+	WriteNewline       string        `yaml:"write_newline"`
+	TerminalWidth      int           `yaml:"terminal_width"`
+	TerminalHeight     int           `yaml:"terminal_height"`
+	ReadTimeout        int           `yaml:"read_timeout"`
+	ConnectTimeout     int           `yaml:"connect_timeout"`
 	Features           []interface{} `yaml:"features"`
 	Tests              TestsConf     `yaml:"tests"`
 }
@@ -106,10 +116,42 @@ func (m DevConf) Make() (*genericcli.GenericCLI, error) {
 		}
 		opts = append(opts, genericcli.WithQuestion(expr.NewSimpleExprLast200().FromPattern(m.QuestionExpression)))
 	}
+	if len(m.LoginExpression) > 0 || len(m.PasswordExpression) > 0 {
+		if len(m.LoginExpression) == 0 || len(m.PasswordExpression) == 0 {
+			return nil, fmt.Errorf("login and password expressions must be set together")
+		}
+		passwordError := "$^"
+		if len(m.PasswordError) > 0 {
+			passwordError = m.PasswordError
+		}
+		opts = append(opts, genericcli.WithLoginExprs(
+			expr.NewSimpleExprLast200().FromPattern(m.LoginExpression),
+			expr.NewSimpleExprLast200().FromPattern(m.PasswordExpression),
+			expr.NewSimpleExprLast200().FromPattern(passwordError),
+		))
+	}
+	if len(m.WriteNewline) > 0 {
+		opts = append(opts, genericcli.WithWriteNewLine([]byte(m.WriteNewline)))
+	}
+	if m.TerminalWidth > 0 || m.TerminalHeight > 0 {
+		width := m.TerminalWidth
+		if width == 0 {
+			width = 400
+		}
+		opts = append(opts, genericcli.WithTerminalParams(width, m.TerminalHeight))
+	}
+	if m.ReadTimeout > 0 {
+		opts = append(opts, genericcli.WithReadTimeout(time.Duration(m.ReadTimeout)*time.Second))
+	}
+	if m.ConnectTimeout > 0 {
+		opts = append(opts, genericcli.WithConnectTimeout(time.Duration(m.ConnectTimeout)*time.Second))
+	}
 	for _, feature := range m.Features {
 		switch featureTyped := feature.(type) {
 		case string:
 			switch featureTyped {
+			case FeatureNoEcho:
+				opts = append(opts, genericcli.WithNoEcho())
 			case FeatureSpacesAfterEcho:
 				a := genericcli.WithEchoExprFn(func(c cmd.Cmd) expr.Expr {
 					return expr.NewSimpleExpr().FromPattern(fmt.Sprintf(`%s *\r\n`, regexp.QuoteMeta(string(c.Value()))))

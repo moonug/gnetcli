@@ -63,6 +63,7 @@ type Streamer struct {
 	port                   int
 	addresses              []net.IP
 	conn                   net.Conn
+	closeHook              func()
 	stdoutBuffer           chan []byte
 	stdoutBufferExtra      []byte
 	credentialsInterceptor func(credentials.Credentials) credentials.Credentials
@@ -106,29 +107,30 @@ func (m *Streamer) SetCredentialsInterceptor(inter func(credentials.Credentials)
 
 func (m *Streamer) Init(ctx context.Context) error {
 	m.logger.Debug("open connection", zap.String("host", m.host))
-	var endpoints []string
-	if len(m.addresses) != 0 {
-		endpoints = make([]string, 0, len(m.addresses))
-		for _, v := range m.addresses {
-			endpoints = append(endpoints, net.JoinHostPort(v.String(), strconv.Itoa(m.port)))
+	if m.conn == nil {
+		var endpoints []string
+		if len(m.addresses) != 0 {
+			endpoints = make([]string, 0, len(m.addresses))
+			for _, v := range m.addresses {
+				endpoints = append(endpoints, net.JoinHostPort(v.String(), strconv.Itoa(m.port)))
+			}
+		} else {
+			endpoints = []string{net.JoinHostPort(m.host, strconv.Itoa(m.port))}
 		}
-	} else {
-		endpoints = []string{net.JoinHostPort(m.host, strconv.Itoa(m.port))}
+
+		for i, v := range endpoints {
+			conn, err := streamer.TCPDialCtx(ctx, "tcp", v)
+			if err == nil {
+				m.conn = conn
+				break
+			}
+			if i == len(endpoints)-1 {
+				return fmt.Errorf("failed to dial all given endpoints %v: %w", endpoints, err)
+			}
+
+			m.logger.Debug("failed to connect endpoint, trying next", zap.String("endpoint", v), zap.Error(err))
+		}
 	}
-
-	for i, v := range endpoints {
-		conn, err := streamer.TCPDialCtx(ctx, "tcp", v)
-		if err == nil {
-			m.conn = conn
-			break
-		}
-		if i == len(endpoints)-1 {
-			return fmt.Errorf("failed to dial all given endpoints %v: %w", endpoints, err)
-		}
-
-		m.logger.Debug("failed to connect endpoint, trying next", zap.String("endpoint", v), zap.Error(err))
-	}
-
 	eg, _ := errgroup.WithContext(ctx)
 	eg.Go(func() error { return m.stdoutReader(m.conn) })
 	return nil
@@ -147,6 +149,7 @@ func NewStreamer(host string, credentials credentials.Credentials, opts ...Strea
 		port:                   defaultPort,
 		addresses:              nil,
 		conn:                   nil,
+		closeHook:              nil,
 		stdoutBuffer:           stdoutBuffer,
 		stdoutBufferExtra:      nil,
 		credentialsInterceptor: nil,
@@ -157,6 +160,21 @@ func NewStreamer(host string, credentials credentials.Credentials, opts ...Strea
 		opt(h)
 	}
 	return h
+}
+
+// WithConn uses an already-connected socket, for example one opened through
+// an SSH jump tunnel.
+func WithConn(conn net.Conn) StreamerOption {
+	return func(h *Streamer) {
+		h.conn = conn
+	}
+}
+
+// WithCloseHook releases an external connection owner when the streamer closes.
+func WithCloseHook(closeHook func()) StreamerOption {
+	return func(h *Streamer) {
+		h.closeHook = closeHook
+	}
 }
 
 func (m *Streamer) Cmd(context.Context, string) (gcmd.CmdRes, error) {
@@ -180,7 +198,7 @@ func (m *Streamer) Read(context.Context, int) ([]byte, error) {
 }
 
 func (m *Streamer) ReadTo(ctx context.Context, expr expr.Expr) (streamer.ReadRes, error) {
-	m.logger.Debug("read to", zap.String("expr", expr.Repr()))
+	m.logger.Debug("read to", zap.String("expr", expr.Repr()), zap.Duration("timeout", m.readTimeout))
 	res, extra, read, err := streamer.GenericReadX(ctx, m.stdoutBufferExtra, m.stdoutBuffer, defaultReadSize, m.readTimeout, streamer.WithRegExpr(expr))
 	if m.trace != nil {
 		m.trace(trace.Read, read)
@@ -225,6 +243,10 @@ func WithPort(port int) StreamerOption {
 func (m *Streamer) Close() {
 	if m.conn != nil {
 		_ = m.conn.Close()
+	}
+	if m.closeHook != nil {
+		m.closeHook()
+		m.closeHook = nil
 	}
 }
 

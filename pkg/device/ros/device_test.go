@@ -32,6 +32,8 @@ func TestQuestion(t *testing.T) {
 	cases := [][]byte{
 		[]byte("Reboot, yes? [y/N]: \r\n"),
 		[]byte("\rnumbers: "),
+		[]byte("new password> "),
+		[]byte("Do you want to see the software license? [Y/n]: "),
 	}
 	testutils.ExprTester(t, cases, questionExpression)
 }

@@ -113,13 +113,30 @@ func newSSHSession(in *sshSessionTemplate, logger *zap.Logger) *sshSession {
 	stdoutBuffer := make(chan []byte, 100)
 	newCtx, cancel := context.WithCancel(context.Background())
 	readerDone := make(chan struct{})
-	go func() { // will be closed after closing stdout
-		defer close(readerDone)
-		defer close(stdoutBuffer)
-		err := chanReader(newCtx, in.stdout, stdoutBuffer, time.Second, logger)
-		if err != nil {
-			logger.Debug("sessionStdoutReader error", zap.Error(err))
-		}
+	var readers sync.WaitGroup
+	readers.Add(2)
+	for _, stream := range []struct {
+		name   string
+		reader io.Reader
+	}{
+		{name: "stdout", reader: in.stdout},
+		{name: "stderr", reader: in.stderr},
+	} {
+		go func(stream struct {
+			name   string
+			reader io.Reader
+		}) {
+			defer readers.Done()
+			err := chanReader(newCtx, stream.reader, stdoutBuffer, time.Second, logger.With(zap.String("stream", stream.name)))
+			if err != nil {
+				logger.Debug("sessionReader error", zap.Error(err))
+			}
+		}(stream)
+	}
+	go func() {
+		readers.Wait()
+		close(stdoutBuffer)
+		close(readerDone)
 	}()
 	return &sshSession{
 		stdin:             in.stdin,
@@ -167,6 +184,9 @@ type Streamer struct {
 	forwardAgent           agent.Agent
 	hostKeyCallback        ssh.HostKeyCallback
 	controlFile            string // openssh control file
+	keyExchanges           []string
+	terminalEcho           bool
+	terminalType           string
 }
 
 func (m *Streamer) SetTrace(cb trace.CB) {
@@ -224,6 +244,9 @@ func NewStreamer(host string, credentials credentials.Credentials, opts ...Strea
 		readTimeout:            defaultReadTimeout,
 		hostKeyCallback:        ssh.InsecureIgnoreHostKey(),
 		controlFile:            "",
+		keyExchanges:           nil,
+		terminalEcho:           false,
+		terminalType:           "xterm",
 	}
 	for _, opt := range opts {
 		opt(h)
@@ -496,6 +519,31 @@ func WithSSHControlFIle(path string) StreamerOption {
 	}
 }
 
+// WithKeyExchanges restricts the SSH key-exchange algorithms for a device.
+// Some legacy switches advertise DH-GEX but only accept the fixed group1
+// exchange; leaving the default list intact makes those devices choose the
+// incompatible GEX path.
+func WithKeyExchanges(keyExchanges ...string) StreamerOption {
+	return func(h *Streamer) {
+		h.keyExchanges = append([]string(nil), keyExchanges...)
+	}
+}
+
+// WithTerminalEcho enables remote terminal echo for CLIs that require command
+// echo before returning the command output.
+func WithTerminalEcho() StreamerOption {
+	return func(h *Streamer) {
+		h.terminalEcho = true
+	}
+}
+
+// WithTerminalType sets the TERM value sent with the requested PTY.
+func WithTerminalType(terminalType string) StreamerOption {
+	return func(h *Streamer) {
+		h.terminalType = terminalType
+	}
+}
+
 func WithTrace(trace trace.CB) StreamerOption {
 	return func(h *Streamer) {
 		h.trace = trace
@@ -707,12 +755,16 @@ func (m *Streamer) getConfig(ctx context.Context, observer AuthObserver) (*ssh.C
 
 	sshConf := ssh.Config{}
 	sshConf.SetDefaults()
-	sshConf.KeyExchanges = append(
-		sshConf.KeyExchanges,
-		"diffie-hellman-group-exchange-sha256",
-		"diffie-hellman-group-exchange-sha1",
-		"diffie-hellman-group1-sha1",
-	)
+	if len(m.keyExchanges) > 0 {
+		sshConf.KeyExchanges = append([]string(nil), m.keyExchanges...)
+	} else {
+		sshConf.KeyExchanges = append(
+			sshConf.KeyExchanges,
+			"diffie-hellman-group-exchange-sha256",
+			"diffie-hellman-group-exchange-sha1",
+			"diffie-hellman-group1-sha1",
+		)
+	}
 	sshConf.Ciphers = append(
 		sshConf.Ciphers,
 		"aes128-cbc",
@@ -938,16 +990,25 @@ func (m *Streamer) openSession() (*sshSession, error) {
 
 func (m *Streamer) requestPty(session *ssh.Session) error {
 	echo := uint32(0)
-	if m.terminalParams.echo {
+	if m.terminalParams.echo || m.terminalEcho {
 		echo = 1
 	}
 	modes := ssh.TerminalModes{
-		ssh.ECHO:          echo,  // set echoing
+		ssh.ECHO:          echo,
+		ssh.ECHONL:        1,
+		ssh.ICANON:        1,
+		ssh.ICRNL:         1,
+		ssh.ISIG:          1,
+		ssh.ONLCR:         1,
+		ssh.OPOST:         1,
 		ssh.TTY_OP_ISPEED: 14400, // input speed = 14.4kbaud
 		ssh.TTY_OP_OSPEED: 14400, // output speed = 14.4kbaud
 	}
-
-	return session.RequestPty("xterm", m.terminalParams.h, m.terminalParams.w, modes)
+	terminalType := m.terminalType
+	if terminalType == "" {
+		terminalType = "xterm"
+	}
+	return session.RequestPty(terminalType, m.terminalParams.h, m.terminalParams.w, modes)
 }
 
 func (m *Streamer) GetCredentials() credentials.Credentials {

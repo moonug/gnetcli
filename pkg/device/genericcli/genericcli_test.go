@@ -66,6 +66,35 @@ func TestQuestionWithoutAnswer(t *testing.T) {
 	require.NoError(t, serverErr)
 }
 
+func TestNoEcho(t *testing.T) {
+	logger := zap.Must(zap.NewDevelopmentConfig().Build())
+	connectorActions := gmock.ConcatMultipleSlices([][]gmock.Action{{
+		gmock.Send("<device>"),
+		gmock.Expect("show version\n"),
+		gmock.Send("version output\r\n<device>"),
+		gmock.Close(),
+	}})
+
+	prompt := expr.NewSimpleExprLast200().FromPattern(`(\r\n|^)(?P<prompt>(<\w+>))$`)
+	errorExpr := expr.NewSimpleExprLast200().FromPattern(`(\r\n|^)Error: .+$`)
+	cli := MakeGenericCLI(prompt, errorExpr, WithNoEcho())
+
+	cmdRes, resErr, serverErr, err := gmock.RunCmd(
+		func(connector streamer.Connector) device.Device {
+			dev := MakeGenericDevice(cli, connector, WithDevLogger(logger))
+			return &dev
+		},
+		connectorActions,
+		[]cmd.Cmd{cmd.NewCmd("show version")},
+		logger,
+	)
+
+	require.NoError(t, err)
+	require.NoError(t, resErr)
+	require.NoError(t, serverErr)
+	require.Equal(t, []cmd.CmdRes{cmd.NewCmdRes([]byte("version output"))}, cmdRes)
+}
+
 func TestQuestionCmdOverlap(t *testing.T) {
 	logger := zap.Must(zap.NewDevelopmentConfig().Build())
 	dialog := [][]gmock.Action{
