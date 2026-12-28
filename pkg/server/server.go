@@ -584,7 +584,14 @@ func (m *Server) getHostParams(hostname string, cmdParams *pb.HostParams) (hostP
 		cmdCreds := cmdParams.GetCredentials()
 		var credsParsed credentials.Credentials
 		if cmdCreds != nil {
-			creds, err := BuildCreds(cmdParams.GetHost(), cmdCreds.GetLogin(), cmdCreds.GetPassword(), false, "", nil)
+			creds, err := BuildCredsWithPrivateKey(
+				cmdParams.GetHost(),
+				cmdCreds.GetLogin(),
+				cmdCreds.GetPassword(),
+				cmdCreds.GetPrivateKey(),
+				false,
+				nil,
+			)
 			if err != nil {
 				return hostParams{}, err
 			}
@@ -822,6 +829,28 @@ func BuildCreds(host, login, password string, enableAgent bool, sshConfig string
 	}
 	creds := credentials.NewSimpleCredentials(opts...)
 	return creds, nil
+}
+
+func BuildCredsWithPrivateKey(host, login, password, privateKey string, enableAgent bool, logger *zap.Logger) (credentials.Credentials, error) {
+	if len(login) == 0 {
+		login = credentials.GetLogin()
+	}
+	opts := []credentials.CredentialsOption{
+		credentials.WithUsername(login),
+	}
+	if logger != nil {
+		opts = append(opts, credentials.WithLogger(logger))
+	}
+	if enableAgent {
+		opts = append(opts, credentials.WithSSHAgentSocket(credentials.GetDefaultAgentSocket()))
+	}
+	if len(password) > 0 {
+		opts = append(opts, credentials.WithPassword(credentials.Secret(password)))
+	}
+	if len(privateKey) > 0 {
+		opts = append(opts, credentials.WithPrivateKeys([][]byte{[]byte(privateKey)}))
+	}
+	return credentials.NewSimpleCredentials(opts...), nil
 }
 
 func MakeFileResult(path string, file streamer.File) *pb.FileData {
