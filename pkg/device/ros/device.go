@@ -23,7 +23,7 @@ const (
 	visiblePrompt      = `\[(?P<login>\S+)@(?P<hostname>\S+)\]\s{1,2}(?P<cfg_path>\/[\/\w\s-]+)?(<(?P<safe_mode>SAFE))?> $`
 	promptExpression   = `(?P<store>(\r\n|\n|\r|^))` + visiblePrompt
 	errorExpression    = `(\r|^)(bad command name.*\(line \d+ column \d+\).*($|\r)|syntax error.*\(line \d+ column \d+\).*$|\[(?P<question>Safe mode released by another user)\]|expected end of command \(line \d+ column \d+\)|expected command name \(line \d+ column \d+\)|failure: duplicate address|failure: item with this name already exists)`
-	questionExpression = `((?P<question>.+\?)\s*\[(?:y/N|Y/n)\]:\s*|(?P<question>\x1b\[c)|\rnumbers: |(?P<question>new password>\s*$))`
+	questionExpression = `((?P<question>.+\?)\s*\[(?:y/N|Y/n)\]:\s*|(?P<question>\x1b\[c)|\rnumbers: |(?P<question>new password>\s*$)|(?P<question>To remove this default configuration type "r" or hit any other key to continue\.))`
 	pagerExpression    = `-- \[Q quit\|D dump\|(right\|)?(up\|)?down\]$`
 )
 
@@ -54,6 +54,7 @@ func NewDevice(connector streamer.Connector, opts ...genericcli.GenericDeviceOpt
 		genericcli.WithAnswers([]cmd.Answer{
 			cmd.NewAnswer(`/Do you want to see the software license\? \[Y\/n\]:/`, "n\r\n", true),
 			cmd.NewAnswer(`/new password>/`, "\x03", true),
+			cmd.NewAnswer(`/To remove this default configuration type "r" or hit any other key to continue\./`, "\r\n", true),
 		}),
 		genericcli.WithReadTimeout(120*time.Second),
 		genericcli.WithConnectTimeout(60*time.Second),

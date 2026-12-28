@@ -34,6 +34,7 @@ func TestQuestion(t *testing.T) {
 		[]byte("\rnumbers: "),
 		[]byte("new password> "),
 		[]byte("Do you want to see the software license? [Y/n]: "),
+		[]byte("To remove this default configuration type \"r\" or hit any other key to continue.\r\n"),
 	}
 	testutils.ExprTester(t, cases, questionExpression)
 }
